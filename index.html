@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>People Counter</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.11.0"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.2"></script>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif;
+            margin: 0;
+            padding: 20px;
+            background-color: #0f172a;
+            color: #f8fafc;
+            text-align: center;
+        }
+        
+        .container {
+            max-width: 1000px;
+            margin: 0 auto;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 20px;
+        }
+        
+        h1 {
+            color: #e2e8f0;
+            margin-bottom: 10px;
+        }
+        
+        .instructions {
+            background-color: #1e293b;
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            text-align: left;
+            max-width: 600px;
+        }
+        
+        .camera-container {
+            position: relative;
+            width: 100%;
+            max-width: 640px;
+        }
+        
+        #video {
+            width: 100%;
+            border-radius: 8px;
+            background-color: #1e293b;
+            transform: scaleX(-1); /* Mirror for front camera */
+        }
+        
+        #canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            border-radius: 8px;
+        }
+        
+        .counter-display {
+            font-size: 2.5rem;
+            font-weight: bold;
+            background: linear-gradient(135deg, #6366f1, #8b5cf6);
+            padding: 15px 30px;
+            border-radius: 50px;
+            display: inline-block;
+            margin: 15px 0;
+        }
+        
+        .controls {
+            display: flex;
+            gap: 15px;
+            margin: 20px 0;
+        }
+        
+        button {
+            background-color: #3b82f6;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 6px;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background-color 0.2s;
+        }
+        
+        button:hover {
+            background-color: #2563eb;
+        }
+        
+        button:disabled {
+            background-color: #64748b;
+            cursor: not-allowed;
+        }
+        
+        .status {
+            margin-top: 10px;
+            font-size: 0.9rem;
+            color: #94a3b8;
+        }
+        
+        .loading {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            margin: 20px 0;
+        }
+        
+        .spinner {
+            width: 20px;
+            height: 20px;
+            border: 3px solid rgba(255, 255, 255, 0.3);
+            border-radius: 50%;
+            border-top-color: #3b82f6;
+            animation: spin 1s linear infinite;
+        }
+        
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+        
+        @media (max-width: 768px) {
+            .controls {
+                flex-direction: column;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>People Counter</h1>
+        
+        <div class="instructions">
+            <h3>How it works:</h3>
+            <ol>
+                <li>Click "Start Camera" to enable your camera (requires permission)</li>
+                <li>The system will automatically detect and count people in view</li>
+                <li>Each detected person will be highlighted with a bounding box</li>
+                <li>The counter above will show the total number of people detected</li>
+                <li>Click "Stop Camera" when finished</li>
+            </ol>
+            <p><strong>Note:</strong> Detection works best with good lighting and when people face the camera directly.</p>
+        </div>
+        
+        <div class="counter-display">
+            <span id="count">0</span> people detected
+        </div>
+        
+        <div class="controls">
+            <button id="startButton">Start Camera</button>
+            <button id="stopButton" disabled>Stop Camera</button>
+        </div>
+        
+        <div class="camera-container">
+            <video id="video" autoplay playsinline></video>
+            <canvas id="canvas"></canvas>
+        </div>
+        
+        <div id="status" class="status">Click "Start Camera" to begin</div>
+        
+        <div id="loading" class="loading" style="display: none;">
+            <div class="spinner"></div>
+            <span>Loading detection model...</span>
+        </div>
+    </div>
+
+    <script>
+        // Global variables
+        let video = document.getElementById('video');
+        let canvas = document.getElementById('canvas');
+        let ctx = canvas.getContext('2d');
+        let startButton = document.getElementById('startButton');
+        let stopButton = document.getElementById('stopButton');
+        let countDisplay = document.getElementById('count');
+        let statusText = document.getElementById('status');
+        let loadingElement = document.getElementById('loading');
+        
+        let stream = null;
+        let model = null;
+        let isDetecting = false;
+        let detectionInterval = null;
+        
+        // Initialize the model
+        async function loadModel() {
+            loadingElement.style.display = 'flex';
+            statusText.textContent = 'Loading people detection model...';
+            
+            try {
+                model = await cocoSsd.load();
+                loadingElement.style.display = 'none';
+                statusText.textContent = 'Model loaded successfully!';
+                return true;
+            } catch (error) {
+                console.error('Error loading model:', error);
+                loadingElement.style.display = 'none';
+                statusText.textContent = 'Failed to load detection model. Please refresh and try again.';
+                return false;
+            }
+        }
+        
+        // Start the camera
+        async function startCamera() {
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { facingMode: 'user' } 
+                });
+                
+                video.srcObject = stream;
+                
+                // Wait for video to load
+                video.onloadedmetadata = () => {
+                    canvas.width = video.videoWidth;
+                    canvas.height = video.videoHeight;
+                    
+                    startButton.disabled = true;
+                    stopButton.disabled = false;
+                    statusText.textContent = 'Camera active. Detecting people...';
+                    
+                    // Start detection
+                    isDetecting = true;
+                    detectPeople();
+                };
+            } catch (error) {
+                console.error('Error accessing camera:', error);
+                statusText.textContent = 'Cannot access camera. Please check permissions.';
+            }
+        }
+        
+        // Stop the camera
+        function stopCamera() {
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+                stream = null;
+            }
+            
+            if (detectionInterval) {
+                clearInterval(detectionInterval);
+                detectionInterval = null;
+            }
+            
+            isDetecting = false;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            countDisplay.textContent = '0';
+            
+            startButton.disabled = false;
+            stopButton.disabled = true;
+            statusText.textContent = 'Camera stopped.';
+        }
+        
+        // Detect people in the video frame
+        async function detectPeople() {
+            if (!isDetecting || !model) return;
+            
+            try {
+                // Perform detection
+                const predictions = await model.detect(video);
+                
+                // Filter only people
+                const people = predictions.filter(pred => pred.class === 'person');
+                
+                // Update count
+                countDisplay.textContent = people.length;
+                
+                // Draw bounding boxes
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                ctx.strokeStyle = '#3b82f6';
+                ctx.lineWidth = 3;
+                ctx.font = '16px sans-serif';
+                ctx.fillStyle = '#3b82f6';
+                
+                people.forEach(prediction => {
+                    const [x, y, width, height] = prediction.bbox;
+                    
+                    // Draw rectangle
+                    ctx.beginPath();
+                    ctx.rect(x, y, width, height);
+                    ctx.stroke();
+                    
+                    // Draw label background
+                    ctx.fillStyle = 'rgba(59, 130, 246, 0.7)';
+                    ctx.fillRect(x, y - 20, 80, 20);
+                    
+                    // Draw label text
+                    ctx.fillStyle = 'white';
+                    ctx.fillText('Person', x + 5, y - 5);
+                });
+                
+                // Continue detection
+                if (isDetecting) {
+                    setTimeout(detectPeople, 500); // Detect every 500ms
+                }
+            } catch (error) {
+                console.error('Error during detection:', error);
+                statusText.textContent = 'Detection error occurred.';
+            }
+        }
+        
+        // Event listeners
+        startButton.addEventListener('click', async () => {
+            const modelLoaded = await loadModel();
+            if (modelLoaded) {
+                startCamera();
+            }
+        });
+        
+        stopButton.addEventListener('click', stopCamera);
+        
+        // Clean up when page is closed
+        window.addEventListener('beforeunload', stopCamera);
+    </script>
+</body>
+</html>
